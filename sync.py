@@ -1,7 +1,9 @@
+import base64
 import ipaddress
 import logging
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -55,6 +57,65 @@ if sys.stderr is not None:
 
 _clipboard_lock = threading.Lock()
 _thread_local = threading.local()
+
+_WINDOWS_CLIPBOARD_PS = r"""
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$p = $env:PHOTODROP_CLIP_PATH
+$data = New-Object System.Windows.Forms.DataObject
+$files = New-Object System.Collections.Specialized.StringCollection
+[void]$files.Add($p)
+$data.SetFileDropList($files)
+try {
+    $bytes = [System.IO.File]::ReadAllBytes($p)
+    $ms = New-Object System.IO.MemoryStream(, $bytes)
+    $img = [System.Drawing.Image]::FromStream($ms)
+    $bmp = New-Object System.Drawing.Bitmap($img)
+    $img.Dispose()
+    $ms.Dispose()
+    $data.SetImage($bmp)
+} catch {}
+[System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+""".strip()
+_WINDOWS_CLIPBOARD_PS_B64 = base64.b64encode(_WINDOWS_CLIPBOARD_PS.encode("utf-16le")).decode("ascii")
+
+
+def copy_image_to_clipboard(path: Path) -> None:
+    if sys.platform == "win32":
+        env = os.environ.copy()
+        env["PHOTODROP_CLIP_PATH"] = str(path)
+        result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-EncodedCommand",
+                _WINDOWS_CLIPBOARD_PS_B64,
+            ],
+            env=env,
+            creationflags=0x08000000,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"powershell exit {result.returncode}")
+        return
+
+    if sys.platform == "darwin":
+        suffix = path.suffix.lower()
+        as_type = "«class PNGf»" if suffix == ".png" else "JPEG picture"
+        escaped = str(path).replace("\\", "\\\\").replace('"', '\\"')
+        script = f'set the clipboard to (read (POSIX file "{escaped}") as {as_type})'
+        result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10)
+        if result.returncode == 0:
+            return
+
+    if pyperclip is not None:
+        pyperclip.copy(str(path))
 
 
 def desktop_directory() -> Path:
@@ -149,12 +210,12 @@ def download_and_ack(url: str, token: str, bypass_proxy: bool, key: str, desktop
             temporary = None
 
             logger.info("Downloaded: %s", path)
-            if pyperclip is not None:
-                with _clipboard_lock:
-                    try:
-                        pyperclip.copy(str(path))
-                    except pyperclip.PyperclipException as error:
-                        logger.warning("Clipboard error: %s", error)
+            with _clipboard_lock:
+                try:
+                    copy_image_to_clipboard(path)
+                    logger.info("Copied image to clipboard: %s", path.name)
+                except Exception as error:
+                    logger.warning("Clipboard error: %s", error)
 
             with session.post(f"{url}/ack/{encoded}", timeout=(10, 20)) as ack_resp:
                 if ack_resp.status_code != 404:

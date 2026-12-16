@@ -16,7 +16,7 @@
 - **不怕开关 VPN / 切节点**：电脑端自动绕过本地系统代理直连自建服务器，并内置断线自动重建 Session 与失败重试机制。
 - **并发下载 + 自动清理**：多张连拍支持 4 线程并发落盘，下载校验完成后自动通知云端删除（`/ack`），不长期占用存储空间。
 - **离线暂存不丢图**：电脑关机或休眠时，手机照常上传到云端；下次开机联网自动把积压照片全部补拉到桌面 `PhotoDrop` 文件夹。
-- **自动复制路径**：安装 `pyperclip` 后，每收到一张照片自动将其本地绝对路径写入剪贴板，方便直接粘贴发送或插入文档。
+- **自动写入剪贴板，直接 `Ctrl+V` 粘贴**：每收到一张照片，Windows / macOS 原生自动将**图片本体与文件**写入剪贴板（无需额外依赖），微信、QQ、Word、PPT、浏览器、资源管理器里直接按 `Ctrl+V` / `Cmd+V` 就能粘出图片。
 
 ---
 
@@ -27,7 +27,7 @@ flowchart LR
     Phone["📱 手机（iOS 快捷指令 / Android）"] -->|"POST /upload (Bearer Token)"| Server["☁️ 中转服务端\n(自建 Python Server 或 CF Worker + R2)"]
     Server -->|"GET /wait 实时唤醒\nGET /file/:key 并发下载"| PC["💻 电脑端 sync.py"]
     PC -->|"POST /ack/:key 下载确认并清理"| Server
-    PC -->|"自动落盘 + 写入剪贴板"| Desktop["📂 桌面/PhotoDrop"]
+    PC -->|"自动落盘 + 写入剪贴板 (可直接 Ctrl+V)"| Desktop["📂 桌面/PhotoDrop"]
 ```
 
 ---
