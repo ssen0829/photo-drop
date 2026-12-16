@@ -1,0 +1,246 @@
+import ipaddress
+import logging
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from urllib.parse import quote, urlparse
+
+import requests
+
+try:
+    import pyperclip
+except ImportError:
+    pyperclip = None
+
+MAX_WORKERS = 4
+DOWNLOAD_RETRIES = 3
+WAIT_TIMEOUT_SECONDS = 25
+KEY_PATTERN = re.compile(r"^[0-9]{8}_[0-9]{6}(?:_[0-9a-f-]{36})?\.(?:jpg|png|heic|webp)$")
+
+
+def load_dotenv(path: Path) -> None:
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+logger = logging.getLogger("photo-drop-sync")
+logger.setLevel(logging.INFO)
+_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+_file_handler = RotatingFileHandler(
+    Path(__file__).resolve().parent / "sync.log",
+    maxBytes=2 * 1024 * 1024,
+    backupCount=2,
+    encoding="utf-8",
+)
+_file_handler.setFormatter(_formatter)
+logger.addHandler(_file_handler)
+if sys.stderr is not None:
+    _stream_handler = logging.StreamHandler()
+    _stream_handler.setFormatter(_formatter)
+    logger.addHandler(_stream_handler)
+
+_clipboard_lock = threading.Lock()
+_thread_local = threading.local()
+
+
+def desktop_directory() -> Path:
+    if sys.platform == "win32":
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as registry:
+            path, _ = winreg.QueryValueEx(registry, "Desktop")
+        desktop = Path(os.path.expandvars(path))
+    else:
+        desktop = Path.home() / "Desktop"
+    folder = desktop / "PhotoDrop"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def should_bypass_proxy(url: str) -> bool:
+    env_val = os.environ.get("PHOTO_BYPASS_PROXY")
+    if env_val is not None:
+        return env_val.strip().lower() not in ("0", "false", "no", "off")
+    # Auto-bypass local HTTP/HTTPS proxy for direct IP or plain HTTP endpoints
+    parsed = urlparse(url)
+    if parsed.scheme == "http":
+        return True
+    host = parsed.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def create_session(token: str, bypass_proxy: bool) -> requests.Session:
+    session = requests.Session()
+    session.trust_env = not bypass_proxy
+    session.headers["Authorization"] = f"Bearer {token}"
+    return session
+
+
+def get_worker_session(token: str, bypass_proxy: bool) -> requests.Session:
+    session = getattr(_thread_local, "session", None)
+    if session is None:
+        session = create_session(token, bypass_proxy)
+        _thread_local.session = session
+    return session
+
+
+def reset_worker_session() -> None:
+    session = getattr(_thread_local, "session", None)
+    if session is not None:
+        try:
+            session.close()
+        except Exception:
+            pass
+        _thread_local.session = None
+
+
+def download_and_ack(url: str, token: str, bypass_proxy: bool, key: str, desktop: Path) -> None:
+    if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key):
+        raise ValueError(f"Invalid file key: {key!r}")
+
+    path = desktop / key
+    encoded = quote(key, safe="")
+
+    last_error = None
+    for attempt in range(1, DOWNLOAD_RETRIES + 1):
+        session = get_worker_session(token, bypass_proxy)
+        temporary = None
+        try:
+            with session.get(f"{url}/file/{encoded}", stream=True, timeout=(10, 60)) as response:
+                if response.status_code == 404:
+                    logger.info("Already deleted on server: %s", key)
+                    return
+                response.raise_for_status()
+                expected_size = int(response.headers.get("Content-Length", "0"))
+                with tempfile.NamedTemporaryFile(dir=desktop, suffix=".part", delete=False) as file:
+                    temporary = Path(file.name)
+                    for chunk in response.iter_content(128 * 1024):
+                        if chunk:
+                            file.write(chunk)
+                    actual_size = file.tell()
+                    if expected_size > 0 and actual_size != expected_size:
+                        raise OSError(f"Incomplete download ({actual_size}/{expected_size} bytes)")
+                    if actual_size <= 0:
+                        raise OSError("Empty download")
+                    file.flush()
+                    os.fsync(file.fileno())
+            temporary.replace(path)
+            temporary = None
+
+            logger.info("Downloaded: %s", path)
+            if pyperclip is not None:
+                with _clipboard_lock:
+                    try:
+                        pyperclip.copy(str(path))
+                    except pyperclip.PyperclipException as error:
+                        logger.warning("Clipboard error: %s", error)
+
+            with session.post(f"{url}/ack/{encoded}", timeout=(10, 20)) as ack_resp:
+                if ack_resp.status_code != 404:
+                    ack_resp.raise_for_status()
+            return
+        except (requests.RequestException, OSError, ValueError) as error:
+            last_error = error
+            logger.warning("Download attempt %d/%d failed for %s: %s", attempt, DOWNLOAD_RETRIES, key, error)
+            reset_worker_session()
+            if attempt < DOWNLOAD_RETRIES:
+                time.sleep(min(2 * attempt, 5))
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    logger.error("Giving up on %s after %d attempts: %s", key, DOWNLOAD_RETRIES, last_error)
+
+
+def main() -> None:
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+    url = os.environ.get("PHOTO_BASE_URL", "").strip().rstrip("/")
+    token = os.environ.get("PHOTO_API_TOKEN", "").strip()
+    if not (url.startswith("http://") or url.startswith("https://")) or not token:
+        sys.exit("Set PHOTO_BASE_URL (http://... or https://...) and PHOTO_API_TOKEN via .env or environment variables.")
+
+    bypass_proxy = should_bypass_proxy(url)
+    desktop = desktop_directory()
+    logger.info("Sync started: url=%s, bypass_proxy=%s, save_dir=%s", url, bypass_proxy, desktop)
+
+    use_long_poll = True
+    poll_session = create_session(token, bypass_proxy)
+    backoff = 1.0
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        try:
+            while True:
+                try:
+                    if use_long_poll:
+                        endpoint = f"{url}/wait?timeout={WAIT_TIMEOUT_SECONDS}"
+                        timeout = (10, WAIT_TIMEOUT_SECONDS + 15)
+                    else:
+                        endpoint = f"{url}/pending"
+                        timeout = (10, 20)
+
+                    with poll_session.get(endpoint, timeout=timeout) as response:
+                        if use_long_poll and response.status_code == 404:
+                            logger.info("Server does not support /wait, falling back to /pending polling.")
+                            use_long_poll = False
+                            continue
+                        response.raise_for_status()
+                        keys = response.json()
+
+                    if not isinstance(keys, list):
+                        raise ValueError("Expected a JSON array")
+
+                    backoff = 1.0
+                    if keys:
+                        futures = [
+                            executor.submit(download_and_ack, url, token, bypass_proxy, key, desktop)
+                            for key in keys
+                        ]
+                        for future in futures:
+                            try:
+                                future.result()
+                            except Exception as exc:
+                                logger.error("Worker error: %s", exc)
+                    elif not use_long_poll:
+                        time.sleep(2)
+                except (requests.RequestException, ValueError) as error:
+                    logger.warning("Poll error (%s), rebuilding session in %.1fs...", error, backoff)
+                    try:
+                        poll_session.close()
+                    except Exception:
+                        pass
+                    poll_session = create_session(token, bypass_proxy)
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 10.0)
+        finally:
+            try:
+                poll_session.close()
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

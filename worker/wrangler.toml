@@ -1,0 +1,13 @@
+name = "photo-drop"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "photo-drop"
+
+# For a custom domain, uncomment and replace the hostname:
+# [[routes]]
+# pattern = "photos.example.com"
+# custom_domain = true

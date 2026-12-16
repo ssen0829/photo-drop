@@ -1,0 +1,3 @@
+requests>=2.31.0
+# Optional: copy downloaded photo path to clipboard automatically
+pyperclip>=1.8.2
