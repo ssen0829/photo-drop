@@ -53,11 +53,23 @@ flowchart LR
 
 ---
 
-## 🚀 快速开始
+## 🚀 3 步零代码极速上手（无需装 Python / Node.js）
 
-### 1. 部署服务端（二选一）
+### 第 1 步：一键部署免费服务端（二选一）
 
-#### 方案 A：自建服务器（Windows / Linux 通用，推荐）
+#### 方案 A：Cloudflare Workers + R2 网页一键部署（零服务器成本，免敲命令）
+
+点击下方按钮，在网页登录你的 Cloudflare 账号（需先在控制台开启 R2 免费额度），即可自动创建 Worker 与 R2 存储桶：
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ssen0829/photo-drop/tree/main/worker)
+
+部署完成后只需做 2 下网页配置：
+1. 进入刚建好的 Worker → **Settings → Variables and Secrets** → 新增一条 **Secret**：名称填 `API_TOKEN`，值填你自己随便设的一串密码；
+2. （国内免 VPN 必做）在 **Settings → Domains & Routes** 绑定一个自己的自定义域名（默认 `*.workers.dev` 在国内无法直连）。
+
+> 命令行部署（适合开发者）：进入 [`worker/`](worker) 目录依次执行 `npx wrangler login`、`npx wrangler r2 bucket create photo-drop`、`npx wrangler deploy`、`npx wrangler secret put API_TOKEN`。
+
+#### 方案 B：自建国内服务器（阿里云 / 腾讯云，延迟最低，免 VPN）
 
 服务端代码在 [`server/server.py`](server/server.py)，仅使用 Python 3 标准库，无需 `pip install`。
 
@@ -69,31 +81,17 @@ python3 server.py
 ```
 
 - 在云服务器安全组和系统防火墙放行 TCP **`8765`** 端口。
-- 浏览器访问 `http://你的服务器IP:8765/health`，看到 `ok` 即部署成功。
+- 浏览器访问 `http://你的服务器IP:8765/` 看到上传页面即部署成功。
 - Windows 服务器详细配置（含防火墙放行、无登录开机自启）见 [`server/DEPLOY_WINDOWS.md`](server/DEPLOY_WINDOWS.md)。
-
-#### 方案 B：Cloudflare Workers + R2
-
-需要先在 Cloudflare 控制台启用 R2，并在本地安装 Node.js：
-
-```bash
-cd worker
-npx --yes wrangler login
-npx --yes wrangler r2 bucket create photo-drop
-npx --yes wrangler deploy
-npx --yes wrangler secret put API_TOKEN
-```
-
-> 如需绑定自定义域名，取消 [`worker/wrangler.toml`](worker/wrangler.toml) 底部路由注释并重新 `wrangler deploy`。
 
 ---
 
-### 2. 配置电脑接收端
+### 第 2 步：下载电脑接收端（双击即用）
 
 #### 方式 A：Windows 一键免安装版（推荐，无需装 Python）
 
-1. 前往右侧 **[Releases](https://github.com/ssen0829/photo-drop/releases/latest)** 下载最新的 **`PhotoDrop.exe`**；
-2. 双击运行，首次启动自动弹出图形设置窗口，填入服务端地址与访问令牌，点击 **「测试连接」→「保存并启动」**；
+1. 前往 **[Releases](https://github.com/ssen0829/photo-drop/releases/latest)** 下载最新的 **`PhotoDrop.exe`**；
+2. 双击运行，在弹出的设置窗口填入第 1 步得到的 **服务地址** 和 **访问令牌（`API_TOKEN`）**，点 **「测试连接」→「保存并启动」**；
 3. 程序常驻右下角系统托盘，支持一键勾选 **开机静默自启**、一键打开 `PhotoDrop` 文件夹、一键重复制最新照片到剪贴板。
 
 #### 方式 B：Python 源码运行（Windows / macOS）
@@ -125,7 +123,7 @@ python sync.py
 
 ---
 
-### 3. 配置手机发送端（两种方式任选）
+### 第 3 步：手机端拍照秒传（两种方式任选）
 
 #### 方式一：手机浏览器直传（推荐，iPhone / Android 通用，零配置）
 
