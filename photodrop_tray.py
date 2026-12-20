@@ -1,4 +1,5 @@
 import ctypes
+import io
 import logging
 import os
 import subprocess
@@ -10,11 +11,11 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 import pystray
 import requests
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageGrab
 
 import sync as core
 
@@ -211,11 +212,10 @@ class SyncWorker:
                             ]
                             for key, future in zip(keys, futures):
                                 try:
-                                    future.result()
-                                    p = desktop / key
-                                    if p.is_file():
+                                    saved_path = future.result()
+                                    if isinstance(saved_path, Path) and saved_path.is_file():
                                         self.received_count += 1
-                                        self.last_photo = p
+                                        self.last_photo = saved_path
                                 except Exception as exc:
                                     core.logger.error("Worker error: %s", exc)
                             self.state_text = f"在线 · 已接收 {self.received_count} 张"
@@ -372,13 +372,92 @@ def main() -> None:
     def recopy_latest(_icon=None, _item=None):
         folder = core.desktop_directory()
         files = sorted(
-            [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".png", ".heic", ".webp")],
+            [p for p in folder.iterdir() if p.is_file() and not p.name.endswith(".part")],
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
         target = worker.last_photo if (worker.last_photo and worker.last_photo.is_file()) else (files[0] if files else None)
         if target:
             threading.Thread(target=core.copy_image_to_clipboard, args=(target,), daemon=True).start()
+
+    def send_files_to_phone(_icon=None, _item=None):
+        def _runner():
+            c = read_config()
+            url = c.get("PHOTO_BASE_URL", "").strip().rstrip("/")
+            token = c.get("PHOTO_API_TOKEN", "").strip()
+            bypass = c.get("PHOTO_BYPASS_PROXY", "1") == "1"
+            if not url or not token:
+                show_settings()
+                return
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            paths = filedialog.askopenfilenames(title="选择要发送到手机的文件或图片", parent=root)
+            root.destroy()
+            if not paths:
+                return
+            ok_names = []
+            for p_str in paths:
+                p = Path(p_str)
+                try:
+                    core.send_file_to_phone(url, token, bypass, p)
+                    ok_names.append(p.name)
+                    core.logger.info("Sent to phone: %s", p.name)
+                except Exception as exc:
+                    core.logger.error("Send to phone failed (%s): %s", p.name, exc)
+                    core.show_notification("PhotoDrop · 发送失败", f"{p.name}: {exc}")
+            if ok_names:
+                label = ok_names[0] if len(ok_names) == 1 else f"{ok_names[0]} 等 {len(ok_names)} 个文件"
+                core.show_notification("PhotoDrop · 已发送到手机", f"{label}（打开手机网页即可下载）")
+
+        threading.Thread(target=_runner, daemon=True).start()
+
+    def send_clipboard_to_phone(_icon=None, _item=None):
+        def _runner():
+            c = read_config()
+            url = c.get("PHOTO_BASE_URL", "").strip().rstrip("/")
+            token = c.get("PHOTO_API_TOKEN", "").strip()
+            bypass = c.get("PHOTO_BYPASS_PROXY", "1") == "1"
+            if not url or not token:
+                show_settings()
+                return
+            try:
+                clip = ImageGrab.grabclipboard()
+                if isinstance(clip, list) and clip:
+                    sent = []
+                    for item in clip:
+                        p = Path(item)
+                        if p.is_file():
+                            core.send_file_to_phone(url, token, bypass, p)
+                            sent.append(p.name)
+                    if sent:
+                        core.show_notification("PhotoDrop · 已发送剪贴板文件到手机", f"{sent[0]} 等 {len(sent)} 个" if len(sent) > 1 else sent[0])
+                        return
+                elif isinstance(clip, Image.Image):
+                    buf = io.BytesIO()
+                    clip.save(buf, format="PNG")
+                    core.send_bytes_to_phone(url, token, bypass, buf.getvalue(), "screenshot.png", "image/png")
+                    core.show_notification("PhotoDrop · 已发送截图到手机", "打开手机网页即可下载保存")
+                    return
+                # Fallback: read clipboard text via tkinter
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    txt = root.clipboard_get()
+                except tk.TclError:
+                    txt = ""
+                finally:
+                    root.destroy()
+                if txt and txt.strip():
+                    core.send_text_to_phone(url, token, bypass, txt)
+                    core.show_notification("PhotoDrop · 已发送文字到手机", txt.strip()[:40])
+                else:
+                    core.show_notification("PhotoDrop · 剪贴板为空", "先复制图片、文件或文字后再点此发送")
+            except Exception as exc:
+                core.logger.error("Send clipboard failed: %s", exc)
+                core.show_notification("PhotoDrop · 发送剪贴板失败", str(exc))
+
+        threading.Thread(target=_runner, daemon=True).start()
 
     def open_log(_icon=None, _item=None):
         if LOG_PATH.is_file():
@@ -403,9 +482,12 @@ def main() -> None:
     menu = pystray.Menu(
         pystray.MenuItem(lambda _i: f"状态：{worker.state_text}", None, enabled=False),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("发送文件 / 图片到手机...", send_files_to_phone),
+        pystray.MenuItem("发送当前剪贴板到手机", send_clipboard_to_phone),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem("打开 PhotoDrop 文件夹", open_folder, default=True),
-        pystray.MenuItem("重新复制最新照片到剪贴板", recopy_latest),
-        pystray.MenuItem("打开手机网页上传端", open_web),
+        pystray.MenuItem("重新复制最新文件到剪贴板", recopy_latest),
+        pystray.MenuItem("打开手机网页端", open_web),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("设置...", show_settings),
         pystray.MenuItem("查看运行日志", open_log),

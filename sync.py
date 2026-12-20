@@ -1,6 +1,7 @@
 import base64
 import ipaddress
 import logging
+import mimetypes
 import os
 import re
 import subprocess
@@ -23,7 +24,31 @@ except ImportError:
 MAX_WORKERS = 4
 DOWNLOAD_RETRIES = 3
 WAIT_TIMEOUT_SECONDS = 25
-KEY_PATTERN = re.compile(r"^[0-9]{8}_[0-9]{6}(?:_[0-9a-f-]{36})?\.(?:jpg|png|heic|webp)$")
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic"}
+
+
+def is_safe_key(key: str) -> bool:
+    if not isinstance(key, str) or not key or len(key) > 220:
+        return False
+    if "/" in key or "\\" in key or ".." in key or key.startswith(".") or key.endswith(".part"):
+        return False
+    return not any(ord(ch) < 32 for ch in key)
+
+
+def target_path_for_key(desktop: Path, key: str) -> Path:
+    m = re.match(r"^[0-9]{8}_[0-9]{6}_[0-9a-f]{8}_(.+)$", key)
+    raw_name = m.group(1) if m else key
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", Path(raw_name).name).strip(". ") or key
+    candidate = desktop / safe_name
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    for idx in range(2, 1000):
+        alt = desktop / f"{stem} ({idx}){suffix}"
+        if not alt.exists():
+            return alt
+    return desktop / key
 
 
 def load_dotenv(path: Path) -> None:
@@ -62,28 +87,38 @@ _WINDOWS_CLIPBOARD_PS = r"""
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $p = $env:PHOTODROP_CLIP_PATH
+$name = [System.IO.Path]::GetFileName($p)
+$ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant()
+$isImg = @('.jpg','.jpeg','.png','.webp','.bmp','.gif') -contains $ext
 $data = New-Object System.Windows.Forms.DataObject
 $files = New-Object System.Collections.Specialized.StringCollection
 [void]$files.Add($p)
 $data.SetFileDropList($files)
-try {
-    $bytes = [System.IO.File]::ReadAllBytes($p)
-    $ms = New-Object System.IO.MemoryStream(, $bytes)
-    $img = [System.Drawing.Image]::FromStream($ms)
-    $bmp = New-Object System.Drawing.Bitmap($img)
-    $img.Dispose()
-    $ms.Dispose()
-    $data.SetImage($bmp)
-} catch {}
+if ($isImg) {
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($p)
+        $ms = New-Object System.IO.MemoryStream(, $bytes)
+        $img = [System.Drawing.Image]::FromStream($ms)
+        $bmp = New-Object System.Drawing.Bitmap($img)
+        $img.Dispose()
+        $ms.Dispose()
+        $data.SetImage($bmp)
+    } catch {}
+}
 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
 if ($env:PHOTODROP_NOTIFY -ne '0') {
     try {
         [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
         [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-        $imgUri = ([System.Uri]$p).AbsoluteUri
-        $safeUri = [System.Security.SecurityElement]::Escape($imgUri)
+        $safeName = [System.Security.SecurityElement]::Escape($name)
         $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><image placement='appLogoOverride' src='$safeUri'/><text>PhotoDrop · 已收到新照片</text><text>已自动写入剪贴板，按 Ctrl+V 即可粘贴</text></binding></visual></toast>")
+        if ($isImg) {
+            $imgUri = ([System.Uri]$p).AbsoluteUri
+            $safeUri = [System.Security.SecurityElement]::Escape($imgUri)
+            $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><image placement='appLogoOverride' src='$safeUri'/><text>PhotoDrop · 已收到新照片</text><text>已写入剪贴板，按 Ctrl+V 即可粘贴</text></binding></visual></toast>")
+        } else {
+            $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>PhotoDrop · 已收到新文件</text><text>$safeName（已复制，按 Ctrl+V 粘贴）</text></binding></visual></toast>")
+        }
         $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
         $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
@@ -91,6 +126,63 @@ if ($env:PHOTODROP_NOTIFY -ne '0') {
 }
 """.strip()
 _WINDOWS_CLIPBOARD_PS_B64 = base64.b64encode(_WINDOWS_CLIPBOARD_PS.encode("utf-16le")).decode("ascii")
+
+_WINDOWS_TOAST_PS = r"""
+try {
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+    $t = [System.Security.SecurityElement]::Escape($env:PHOTODROP_TOAST_TITLE)
+    $b = [System.Security.SecurityElement]::Escape($env:PHOTODROP_TOAST_BODY)
+    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+    $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+    $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+} catch {}
+""".strip()
+_WINDOWS_TOAST_PS_B64 = base64.b64encode(_WINDOWS_TOAST_PS.encode("utf-16le")).decode("ascii")
+
+
+def show_notification(title: str, body: str) -> None:
+    if sys.platform != "win32" or os.environ.get("PHOTO_NOTIFY", "1") == "0":
+        return
+    env = os.environ.copy()
+    env["PHOTODROP_TOAST_TITLE"] = title
+    env["PHOTODROP_TOAST_BODY"] = body
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", _WINDOWS_TOAST_PS_B64],
+            env=env,
+            creationflags=0x08000000,
+            capture_output=True,
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+
+def send_bytes_to_phone(url: str, token: str, bypass_proxy: bool, data: bytes, filename: str, mime: str) -> dict:
+    session = create_session(token, bypass_proxy)
+    try:
+        headers = {
+            "Content-Type": mime,
+            "X-Filename": quote(filename, safe=""),
+        }
+        with session.post(f"{url}/outbox/upload", headers=headers, data=data, timeout=(10, 120)) as resp:
+            resp.raise_for_status()
+            return resp.json()
+    finally:
+        session.close()
+
+
+def send_file_to_phone(url: str, token: str, bypass_proxy: bool, file_path: Path) -> dict:
+    mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+    data = file_path.read_bytes()
+    return send_bytes_to_phone(url, token, bypass_proxy, data, file_path.name, mime)
+
+
+def send_text_to_phone(url: str, token: str, bypass_proxy: bool, text: str) -> dict:
+    return send_bytes_to_phone(url, token, bypass_proxy, text.encode("utf-8"), "clipboard.txt", "text/plain")
 
 
 def copy_image_to_clipboard(path: Path) -> None:
@@ -190,11 +282,11 @@ def reset_worker_session() -> None:
         _thread_local.session = None
 
 
-def download_and_ack(url: str, token: str, bypass_proxy: bool, key: str, desktop: Path) -> None:
-    if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key):
+def download_and_ack(url: str, token: str, bypass_proxy: bool, key: str, desktop: Path) -> Path | None:
+    if not is_safe_key(key):
         raise ValueError(f"Invalid file key: {key!r}")
 
-    path = desktop / key
+    path = target_path_for_key(desktop, key)
     encoded = quote(key, safe="")
 
     last_error = None
@@ -234,7 +326,7 @@ def download_and_ack(url: str, token: str, bypass_proxy: bool, key: str, desktop
             with session.post(f"{url}/ack/{encoded}", timeout=(10, 20)) as ack_resp:
                 if ack_resp.status_code != 404:
                     ack_resp.raise_for_status()
-            return
+            return path
         except (requests.RequestException, OSError, ValueError) as error:
             last_error = error
             logger.warning("Download attempt %d/%d failed for %s: %s", attempt, DOWNLOAD_RETRIES, key, error)
