@@ -76,6 +76,19 @@ try {
     $data.SetImage($bmp)
 } catch {}
 [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+if ($env:PHOTODROP_NOTIFY -ne '0') {
+    try {
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+        $imgUri = ([System.Uri]$p).AbsoluteUri
+        $safeUri = [System.Security.SecurityElement]::Escape($imgUri)
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><image placement='appLogoOverride' src='$safeUri'/><text>PhotoDrop · 已收到新照片</text><text>已自动写入剪贴板，按 Ctrl+V 即可粘贴</text></binding></visual></toast>")
+        $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+        $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+    } catch {}
+}
 """.strip()
 _WINDOWS_CLIPBOARD_PS_B64 = base64.b64encode(_WINDOWS_CLIPBOARD_PS.encode("utf-16le")).decode("ascii")
 
@@ -84,6 +97,7 @@ def copy_image_to_clipboard(path: Path) -> None:
     if sys.platform == "win32":
         env = os.environ.copy()
         env["PHOTODROP_CLIP_PATH"] = str(path)
+        env["PHOTODROP_NOTIFY"] = os.environ.get("PHOTO_NOTIFY", "1")
         result = subprocess.run(
             [
                 "powershell.exe",

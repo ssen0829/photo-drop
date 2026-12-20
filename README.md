@@ -4,19 +4,22 @@
 
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20R2-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20iOS-555555)]()
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20iOS%20%7C%20Android-555555)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+<p align="center">
+  <img src="assets/demo.gif" alt="PhotoDrop 演示：手机拍照秒传电脑桌面，自动写入剪贴板直接 Ctrl+V 粘贴" width="100%" />
+</p>
 
 ---
 
 ## ✨ 核心特性
 
-- **双后端任选**：支持 **自建轻量服务器**（纯 Python 标准库零依赖，国内直连无需 VPN）和 **Cloudflare Workers + R2**（零服务器成本）。
-- **毫秒级实时推送**：自建服务端支持 `/wait` 长轮询，手机上传完毕的瞬间电脑即刻开始下载，告别干等；同时自动兼容仅支持 `/pending` 的 Cloudflare Worker。
-- **不怕开关 VPN / 切节点**：电脑端自动绕过本地系统代理直连自建服务器，并内置断线自动重建 Session 与失败重试机制。
-- **并发下载 + 自动清理**：多张连拍支持 4 线程并发落盘，下载校验完成后自动通知云端删除（`/ack`），不长期占用存储空间。
-- **离线暂存不丢图**：电脑关机或休眠时，手机照常上传到云端；下次开机联网自动把积压照片全部补拉到桌面 `PhotoDrop` 文件夹。
-- **自动写入剪贴板，直接 `Ctrl+V` 粘贴**：每收到一张照片，Windows / macOS 原生自动将**图片本体与文件**写入剪贴板（无需额外依赖），微信、QQ、Word、PPT、浏览器、资源管理器里直接按 `Ctrl+V` / `Cmd+V` 就能粘出图片。
+- **开箱即用的手机网页端（无需快捷指令）**：自建服务端与 Cloudflare Worker 均内置高颜值手机上传网页（访问根路径 `/` 即可），支持 **iPhone & Android 直接拍照、相册多选、记住令牌、浏览器端智能高清压缩**，添加到主屏幕即可当独立 App 使用；同时也完整兼容 iPhone 快捷指令一键秒拍。
+- **跨网秒传 + 离线暂存不丢图**：不受局域网 / 校园网 AP 隔离限制，5G 流量或异地 Wi-Fi 都能直传；电脑关机或休眠时先暂存云端，开机联网自动补拉到桌面 `PhotoDrop` 文件夹。
+- **自动写入剪贴板 + Windows 缩略图通知**：收到照片自动将**图片本体与文件**写入系统剪贴板并弹出带缩略图的系统通知，在微信、QQ、Word、PPT、Markdown 里直接按 `Ctrl+V` / `Cmd+V` 就能粘出图片。
+- **双后端任选，阅后即焚**：支持 **自建轻量服务器**（纯 Python 标准库零依赖，国内免 VPN 直连 `/wait` 毫秒级推送）和 **Cloudflare Workers + R2**（绑定自定义域名即可免 VPN 零成本使用）；电脑拉取校验后自动通知云端删除（`/ack`）。
+- **不怕开关 VPN / 切节点**：电脑端自动绕过本地系统代理直连自建服务器，并内置 4 线程并发下载、断线自动重建 Session 与失败重试机制。
 
 ---
 
@@ -107,9 +110,19 @@ python sync.py
 
 ---
 
-### 3. 配置手机发送端
+### 3. 配置手机发送端（两种方式任选）
 
-#### iPhone「快捷指令」
+#### 方式一：手机浏览器直传（推荐，iPhone / Android 通用，零配置）
+
+直接在手机浏览器打开你的服务地址（例如 `http://你的服务器IP:8765/` 或 `https://你的域名/`）：
+
+1. 首次输入你在服务端设置的 `API_TOKEN` 并点击保存（自动保存在本地浏览器，以后免输）；
+2. 点击 **「直接拍照」** 或 **「相册选图（支持多选）」** 即可秒传，默认开启「智能高清压缩」（可随时切换原图）；
+3. 建议点浏览器菜单 **「分享 → 添加到主屏幕」**，桌面上会生成一个独立图标，打开就像原生 App。
+
+> 💡 **提示**：如果手机开着 VPN，建议给自建国内服务器 IP 加一条 `DIRECT` 直连分流规则，避免流量绕海外变慢；若使用 Cloudflare Workers，请务必绑定自定义域名（`*.workers.dev` 在国内无法直连）。
+
+#### 方式二：iPhone「快捷指令」（进阶，支持锁屏小组件 / 操作按钮一键秒拍）
 
 新建快捷指令，依次添加 3 个动作（可添加到主屏幕或锁定屏幕小组件）：
 
@@ -140,6 +153,7 @@ curl -f -X POST "http://你的服务器IP:8765/upload" \
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| `GET` | `/` | 内置手机网页上传端（PWA，支持拍照/多选/自动压缩，无需鉴权即可打开页面） |
 | `GET` | `/health` | 健康检查，返回 `200 ok`（无需鉴权） |
 | `POST` | `/upload` | 上传原始图片二进制（支持 `image/jpeg`、`image/png`、`image/heic`、`image/webp`），返回 `201 {"key": "..."}` |
 | `GET` | `/wait?timeout=25` | 长轮询等待新文件，有图立即返回 key 数组（仅自建服务端支持） |
