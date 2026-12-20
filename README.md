@@ -8,8 +8,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 <p align="center">
-  <img src="assets/demo.gif" alt="PhotoDrop 演示：手机拍照秒传电脑桌面，自动写入剪贴板直接 Ctrl+V 粘贴" width="100%" />
+  <img src="assets/demo-shortcuts.gif" alt="PhotoDrop iPhone 快捷指令版演示：点击快捷指令拍照，灵动岛提示秒传，Windows 11 自动进剪贴板直接 Ctrl+V 粘贴" width="100%" />
 </p>
+
+<details>
+<summary>📱 点击查看：免快捷指令 · 手机网页直传版演示（iOS / Android 通用）</summary>
+<p align="center">
+  <img src="assets/demo-web.gif" alt="PhotoDrop 手机网页版演示：浏览器打开即拍，智能高清压缩秒传电脑剪贴板" width="100%" />
+</p>
+</details>
 
 ---
 
