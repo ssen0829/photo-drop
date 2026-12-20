@@ -90,6 +90,14 @@ npx --yes wrangler secret put API_TOKEN
 
 ### 2. 配置电脑接收端
 
+#### 方式 A：Windows 一键免安装版（推荐，无需装 Python）
+
+1. 前往右侧 **[Releases](https://github.com/ssen0829/photo-drop/releases/latest)** 下载最新的 **`PhotoDrop.exe`**；
+2. 双击运行，首次启动自动弹出图形设置窗口，填入服务端地址与访问令牌，点击 **「测试连接」→「保存并启动」**；
+3. 程序常驻右下角系统托盘，支持一键勾选 **开机静默自启**、一键打开 `PhotoDrop` 文件夹、一键重复制最新照片到剪贴板。
+
+#### 方式 B：Python 源码运行（Windows / macOS）
+
 要求 Python 3.9+：
 
 ```bash
